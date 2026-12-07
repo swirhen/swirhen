@@ -223,6 +223,8 @@ def run_force_incomplete(torrents: list[str], auto_yes: bool) -> int:
             completed_torrents.append(t)
         else:
             data_target = resolve_safe_data_target(meta["name"])
+            if data_target is None:
+                continue
             incomplete_items.append((t, data_target, meta["infohash"]))
 
     if not completed_torrents and not incomplete_items:
@@ -236,10 +238,7 @@ def run_force_incomplete(torrents: list[str], auto_yes: bool) -> int:
     if incomplete_items:
         print(f"削除対象の未完了 .torrent ファイル ({len(incomplete_items)}件 / 対象ファイル・フォルダも削除):")
         for t, data_target, _ in incomplete_items:
-            if data_target:
-                print(f"  {t}  (+ {os.path.basename(data_target)})")
-            else:
-                print(f"  {t}  (対象データなし)")
+            print(f"  {t}  (+ {os.path.basename(data_target)})")
 
     if not auto_yes:
         try:

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""カレントディレクトリで動作中の rtorrent に SCGI 経由で問い合わせ、完了済みの *.torrent を確認後に削除する。"""
+
+import glob
+import hashlib
+import json
+import os
+import re
+import socket
+import sys
+
+
+def _bencode_skip(data: bytes, idx: int) -> int:
+    """bencode 値の終了位置（次のバイトのインデックス）を返す。"""
+    ch = data[idx:idx + 1]
+    if ch == b"i":
+        return data.index(b"e", idx + 1) + 1
+    if ch == b"l":
+        idx += 1
+        while data[idx:idx + 1] != b"e":
+            idx = _bencode_skip(data, idx)
+        return idx + 1
+    if ch == b"d":
+        idx += 1
+        while data[idx:idx + 1] != b"e":
+            idx = _bencode_skip(data, idx)
+            idx = _bencode_skip(data, idx)
+        return idx + 1
+    colon = data.index(b":", idx)
+    length = int(data[idx:colon])
+    return colon + 1 + length
+
+
+def extract_infohash(torrent_path: str) -> str | None:
+    """torrent ファイルのトップレベル辞書から info 辞書の SHA-1 infohash (大文字16進) を返す。"""
+    try:
+        with open(torrent_path, "rb") as f:
+            data = f.read()
+        if not data.startswith(b"d"):
+            return None
+        idx = 1
+        while data[idx:idx + 1] != b"e":
+            colon = data.index(b":", idx)
+            k_len = int(data[idx:colon])
+            k_start = colon + 1
+            k_end = k_start + k_len
+            key = data[k_start:k_end]
+            val_start = k_end
+            val_end = _bencode_skip(data, val_start)
+            if key == b"info":
+                return hashlib.sha1(data[val_start:val_end]).hexdigest().upper()
+            idx = val_end
+    except Exception:
+        return None
+    return None
+
+
+def find_cwd_sockets() -> list[str]:
+    """~/.cache/rtorrent-*.sock のうち、カレントディレクトリで動作中の rtorrent のソケットを返す。"""
+    cwd_real = os.path.realpath(os.getcwd())
+    sockets = []
+    for sock_path in sorted(glob.glob(os.path.expanduser("~/.cache/rtorrent-*.sock"))):
+        m = re.search(r"rtorrent-(\d+)\.sock$", sock_path)
+        if not m:
+            continue
+        pid = m.group(1)
+        try:
+            proc_cwd = os.path.realpath(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        if proc_cwd == cwd_real:
+            sockets.append(sock_path)
+    return sockets
+
+
+def scgi_jsonrpc(sock_path: str, method: str, params: list) -> dict:
+    """UNIX ドメインソケット経由の SCGI で JSON-RPC 2.0 リクエストを送信し、レスポンス JSON を返す。"""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
+    headers = (
+        b"CONTENT_LENGTH\x00" + str(len(body)).encode("ascii") + b"\x00"
+        b"SCGI\x001\x00"
+        b"REQUEST_METHOD\x00POST\x00"
+        b"CONTENT_TYPE\x00application/json\x00"
+    )
+    frame = f"{len(headers)}:".encode("ascii") + headers + b"," + body
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5.0)
+        s.connect(sock_path)
+        s.sendall(frame)
+        chunks = []
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+
+    raw = b"".join(chunks)
+    for sep in (b"\r\n\r\n", b"\n\n"):
+        if sep in raw:
+            raw = raw.split(sep, 1)[1]
+            break
+    return json.loads(raw.decode("utf-8"))
+
+
+def main() -> int:
+    torrents = sorted(glob.glob("*.torrent"))
+    if not torrents:
+        print("カレントディレクトリに .torrent ファイルはありません。")
+        return 0
+
+    sockets = find_cwd_sockets()
+    if not sockets:
+        print("カレントディレクトリで動作中の rtorrent（SCGI ソケット）が見つかりません。", file=sys.stderr)
+        return 1
+
+    completed_hashes: set[str] = set()
+    completed_tied: set[str] = set()
+    connected = 0
+
+    for sock_path in sockets:
+        try:
+            resp = scgi_jsonrpc(
+                sock_path,
+                "d.multicall2",
+                ["", "main", "d.hash=", "d.complete=", "d.tied_to_file=", "d.name="],
+            )
+        except Exception:
+            continue
+        connected += 1
+        for item in resp.get("result", []):
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            h, complete, tied = item[0], item[1], item[2]
+            if int(complete) == 1:
+                if h:
+                    completed_hashes.add(str(h).upper())
+                if tied:
+                    completed_tied.add(os.path.realpath(str(tied)))
+
+    if connected == 0:
+        print("rtorrent の SCGI ソケットに接続できませんでした。", file=sys.stderr)
+        return 1
+
+    targets = []
+    for t in torrents:
+        infohash = extract_infohash(t)
+        if (infohash and infohash in completed_hashes) or (os.path.realpath(t) in completed_tied):
+            targets.append(t)
+
+    if not targets:
+        print("削除対象の完了済み .torrent ファイルはありません。")
+        return 0
+
+    print(f"削除対象の完了済み .torrent ファイル ({len(targets)}件):")
+    for t in targets:
+        print(f"  {t}")
+
+    try:
+        ans = input("削除しますか？ [Y/n]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print("\nキャンセルしました。")
+        return 0
+
+    if ans not in ("", "y", "yes"):
+        print("キャンセルしました。")
+        return 0
+
+    removed = 0
+    for t in targets:
+        try:
+            os.remove(t)
+            removed += 1
+        except OSError as e:
+            print(f"削除失敗: {t}: {e}", file=sys.stderr)
+
+    print(f"{removed} 件の .torrent ファイルを削除しました。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """カレントディレクトリで動作中の rtorrent に SCGI 経由で問い合わせ、完了済みの *.torrent を確認後に削除する。"""
 
+import argparse
 import glob
 import hashlib
 import json
@@ -104,6 +105,10 @@ def scgi_jsonrpc(sock_path: str, method: str, params: list) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="カレントディレクトリで動作中の rtorrent で完了済みの *.torrent を削除する。")
+    parser.add_argument("-y", "--yes", action="store_true", help="確認プロンプトを表示せずに削除する")
+    args = parser.parse_args()
+
     torrents = sorted(glob.glob("*.torrent"))
     if not torrents:
         print("カレントディレクトリに .torrent ファイルはありません。")
@@ -156,15 +161,16 @@ def main() -> int:
     for t in targets:
         print(f"  {t}")
 
-    try:
-        ans = input("削除しますか？ [Y/n]: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print("\nキャンセルしました。")
-        return 0
+    if not args.yes:
+        try:
+            ans = input("削除しますか？ [Y/n]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nキャンセルしました。")
+            return 0
 
-    if ans not in ("", "y", "yes"):
-        print("キャンセルしました。")
-        return 0
+        if ans not in ("", "y", "yes"):
+            print("キャンセルしました。")
+            return 0
 
     removed = 0
     for t in targets:

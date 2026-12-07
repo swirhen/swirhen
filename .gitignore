@@ -3,3 +3,5 @@ logs/
 discord_webhook_url
 today_picture_recent.txt
 cloudflare_conf
+__pycache__/
+*.py[cod]

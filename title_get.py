@@ -47,7 +47,7 @@ def search_seed_ext(category, keyword):
 
 
 # fantiaのタイトル取得(入れたキーワードは頭につけて「 - 」で連結して返す)
-def get_fantia_title(keyword, regexp='\<.*?\>|\ -.*|【.*?】', uri='https://fantia.jp/posts/'):
+def get_fantia_title(keyword, regexp='\\<.*?\\>|\\ -.*|【.*?】', uri='https://fantia.jp/posts/'):
     id = re.sub(r'\D', '', keyword)
     if id and int(id) <= 3000000:
         uri = 'https://fantia.jp/products/'
@@ -63,7 +63,7 @@ def get_fantia_title(keyword, regexp='\<.*?\>|\ -.*|【.*?】', uri='https://fan
 
 
 # avのタイトル取得(sukebeiのDBからとる)
-def get_av_title(keyword, regexp='\+\+\+|\[.*?\]', cut=True):
+def get_av_title(keyword, regexp='\\+\\+\\+|\\[.*?\\]', cut=True):
     result = search_seed_ext('av', keyword)
     
     if len(result) == 0:
@@ -92,9 +92,9 @@ if __name__ == '__main__':
         regexp = args[3]
         if regexp == '':
             if mode == 'f':
-                regexp = '\<.*?\>|\ -.*|【.*?】'
+                regexp = '\\<.*?\\>|\\ -.*|【.*?】'
             elif mode == 'a':
-                regexp = '\+\+\+|\[.*?\]'
+                regexp = '\\+\\+\\+|\\[.*?\\]'
     if len(args) > 4:
         uri = args[4]
     
